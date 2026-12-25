@@ -15,9 +15,13 @@ Conventions lues dans le Markdown (celles des consignes du mode année) :
 - `> **Définition** :`, `> **Exemple** :`, `> **À retenir** :`,
   `> **Attention** :`, `> **Conseil** :` : encadrés colorés ;
 - tableaux Markdown : tableaux Word, en-tête à la couleur de la section ;
-- bloc ```mermaid : schéma dessiné par Chromium (mermaid.js) et inséré en
-  image, suivi de sa légende `*Schéma — …*` ;
-- `![légende](chemin)` : image locale.
+- blocs ```mermaid (mermaid.js), ```cercles (systèmes emboîtés), ```frise
+  (étapes, stades), ```pyramide (niveaux), ```cycle (étapes qui se bouclent) et
+  ```continuum (traits entre deux pôles) : schémas dessinés par Chromium et
+  insérés en image, suivis de leur légende `*Schéma — …*` ;
+- `![légende](chemin)` : image locale ;
+- `docx.cartes: oui` : chaque `###` et son contenu deviennent une fiche
+  encadrée (titre en bandeau, libellés à gauche, contenu à droite).
 
 Le nom de la matière ouvre le document dans un bandeau à la couleur de
 l'horaire. Sortie : une ligne JSON sur stdout (fichier écrit, schémas…).
@@ -40,6 +44,7 @@ import markdown
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import entete  # noqa: E402
+import schemas as dessins  # noqa: E402
 from annee import couleur_normale, foncee, luminance, melanger, texte_sur  # noqa: E402
 from generate_pdf import aerer  # noqa: E402
 
@@ -165,8 +170,8 @@ def arbre(html: str) -> Noeud:
 # ----------------------------------------------------------------------
 # Schémas mermaid
 # ----------------------------------------------------------------------
-_RE_MERMAID = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*mermaid[^\n]*\n(.*?)^[ \t]*\1[ \t]*$",
-                         re.M | re.S)
+_RE_SCHEMA = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*([^\W\d_]+)[^\n]*\n(.*?)^[ \t]*\1[ \t]*$",
+                        re.M | re.S)
 _MARQUE = "SCHEMATRANSCRIPTOR{}Z"
 
 
@@ -204,13 +209,19 @@ def normaliser_listes(md: str) -> str:
     return "\n".join(sortie)
 
 
-def extraire_schemas(md: str) -> tuple[str, list[str]]:
-    codes: list[str] = []
+def extraire_schemas(md: str) -> tuple[str, list[tuple[str, str]]]:
+    """Le Markdown sans ses schémas (une marque à leur place), et les schémas :
+    [(genre, code)] — mermaid, cercles ou frise. Les autres blocs de code
+    restent en place."""
+    codes: list[tuple[str, str]] = []
 
     def garder(m: re.Match) -> str:
-        codes.append(m.group(2).strip())
+        genre = dessins.genre_de_bloc(m.group(2))
+        if not genre:
+            return m.group(0)
+        codes.append((genre, m.group(3).strip()))
         return "\n\n" + _MARQUE.format(len(codes) - 1) + "\n\n"
-    return _RE_MERMAID.sub(garder, md), codes
+    return _RE_SCHEMA.sub(garder, md), codes
 
 
 def trouver_mermaid(cache: Optional[Path]) -> Optional[Path]:
@@ -285,16 +296,28 @@ class Dessinateur:
         self.cache, self.dossier, self.police = cache, dossier, police
         self._pw = self._nav = self._page = None
         self.indisponible = ""
+        self._mermaid = ""               # "" pas chargé, "ok", sinon ce qui manque
         self.n = 0
+
+    def _charger_mermaid(self) -> bool:
+        """mermaid.js dans la page ouverte, au premier schéma qui en a besoin
+        (les cercles et les frises s'en passent)."""
+        if not self._mermaid:
+            js = trouver_mermaid(self.cache)
+            if js:
+                try:
+                    self._page.add_script_tag(path=str(js))
+                    self._mermaid = "ok"
+                except Exception as exc:  # noqa: BLE001
+                    self._mermaid = f"mermaid.js illisible ({str(exc).splitlines()[0][:100]})"
+            else:
+                self._mermaid = "mermaid.js introuvable (connexion ?)"
+        return self._mermaid == "ok"
 
     def _ouvrir(self) -> bool:
         if self._page is not None:
             return True
         if self.indisponible:
-            return False
-        js = trouver_mermaid(self.cache)
-        if not js:
-            self.indisponible = "mermaid.js introuvable (connexion ?)"
             return False
         try:
             from playwright.sync_api import sync_playwright
@@ -318,18 +341,21 @@ class Dessinateur:
                 "<!DOCTYPE html><html><head><meta charset='utf-8'><style>"
                 "body{margin:0;background:#fff}#zone{display:inline-block;padding:6px}"
                 "</style></head><body><div id='zone'></div></body></html>")
-            self._page.add_script_tag(path=str(js))
             return True
         except Exception as exc:  # noqa: BLE001
             self.indisponible = f"Chromium indisponible ({str(exc).splitlines()[0][:120]})"
             self.fermer()
             return False
 
-    def dessiner(self, code: str, fort: str, clair: str, palette: list[tuple[str, str]]
-                 ) -> tuple[Optional[Path], str]:
+    def dessiner(self, genre: str, code: str, fort: str, clair: str,
+                 palette: list[tuple[str, str]], largeur_cm: float) -> tuple[Optional[Path], str]:
         """(image PNG, erreur)."""
+        if genre != "mermaid":
+            return self._dessiner_maison(genre, code, fort, clair, largeur_cm)
         if not self._ouvrir():
             return None, self.indisponible
+        if not self._charger_mermaid():
+            return None, self._mermaid
         variables = {
             "fontFamily": f"{self.police}, Carlito, 'Segoe UI', Arial, sans-serif",
             "fontSize": "16px", "background": "#ffffff",
@@ -347,6 +373,7 @@ class Dessinateur:
             variables[f"cScaleLabel{i}"] = "#1f1f1f"
             variables[f"cScalePeer{i}"] = f
         self.n += 1
+        code = code.replace("« ", "«\u00a0").replace(" »", "\u00a0»")
         essais = [code]
         # Une chaîne très longue de gauche à droite deviendrait illisible une
         # fois réduite à la largeur de la page : on la redessine de haut en bas.
@@ -363,10 +390,46 @@ class Dessinateur:
                     break
             if mesure.get("erreur"):
                 return None, mesure["erreur"].splitlines()[0][:160]
-            self.dossier.mkdir(parents=True, exist_ok=True)
-            png = self.dossier / f"schema_{self.n:02d}.png"
-            self._page.locator("#zone").screenshot(path=str(png))
-            return png, ""
+            return self._photographier(), ""
+        except Exception as exc:  # noqa: BLE001
+            return None, str(exc).splitlines()[0][:160]
+
+    def _photographier(self) -> Path:
+        self.dossier.mkdir(parents=True, exist_ok=True)
+        png = self.dossier / f"schema_{self.n:02d}.png"
+        self._page.locator("#zone").screenshot(path=str(png))
+        return png
+
+    def _dessiner_maison(self, genre: str, code: str, fort: str, clair: str,
+                         largeur_cm: float) -> tuple[Optional[Path], str]:
+        """Les schémas de schemas.py : HTML/SVG à la largeur exacte du document,
+        pour que le texte y garde sa taille."""
+        try:
+            donnees = _insecables(dessins.lire(genre, code))
+        except ValueError as exc:
+            return None, str(exc)
+        if not self._ouvrir():
+            return None, self.indisponible
+        if genre == "cercles":                # du centre (foncé) vers l'extérieur (clair)
+            n = len(donnees["cercles"])
+            teintes = [fort] + [melanger(fort, clair, 0.42 * (n - 1 - i) / max(n - 2, 1))
+                                for i in range(1, n)]
+        elif genre == "pyramide":             # de la base (foncée) au sommet
+            n = len(donnees["niveaux"])
+            teintes = [melanger(fort, clair, 1 - 0.7 * i / (n - 1)) for i in range(n)]
+        elif genre in ("cycle", "continuum"):
+            teintes = [clair]
+        else:                                 # de la première étape (claire) à la dernière
+            n = len(donnees["etapes"])
+            teintes = [melanger(fort, clair, 0.1 + 0.9 * i / (n - 1)) for i in range(n)]
+        style = {"fort": fort, "clair": clair, "teintes": teintes,
+                 "encres": ["#ffffff" if luminance(t) < 0.21 else "#1f1f1f" for t in teintes],
+                 "largeur": round(largeur_cm * 96 / 2.54) - 12,       # moins les bords de #zone
+                 "police": f"{self.police}, Carlito, 'Segoe UI', Arial, sans-serif"}
+        self.n += 1
+        try:
+            self._page.evaluate(dessins.DESSINS[genre], {"d": donnees, "s": style})
+            return self._photographier(), ""
         except Exception as exc:  # noqa: BLE001
             return None, str(exc).splitlines()[0][:160]
 
@@ -429,7 +492,7 @@ _ENCADRES = (
     (("a retenir", "retenir", "l essentiel", "essentiel", "en bref", "en une phrase", "synthese",
       "resume", "idee cle", "idee clef"), "retenir", None, None),
     (("attention", "piege", "pieges", "erreur frequente", "a eviter", "important", "vigilance",
-      "danger"), "attention", "#C62828", "#FFEBEE"),
+      "danger", "contre-exemple", "contre exemple"), "attention", "#C62828", "#FFEBEE"),
     (("conseil", "conseils", "astuce", "methode", "memo", "pour reviser", "truc"),
      "conseil", "#2E7D32", "#E8F5E9"),
     (("citation",), "citation", "#8D8D8D", "#F7F7F7"),
@@ -455,6 +518,17 @@ def typographie(texte: str) -> str:
     """Espaces insécables du français (avant : ; ! ? », après «)."""
     texte = re.sub(r" ([:;!?»])", " \\1", texte)
     return re.sub(r"« ", "« ", texte)
+
+
+def _insecables(valeur: Any) -> Any:
+    """La typographie française dans les textes d'un schéma."""
+    if isinstance(valeur, str):
+        return typographie(valeur)
+    if isinstance(valeur, dict):
+        return {k: _insecables(v) for k, v in valeur.items()}
+    if isinstance(valeur, (list, tuple)):
+        return [_insecables(v) for v in valeur]
+    return valeur
 
 
 class Format:
@@ -491,7 +565,9 @@ class Redacteur:
         self._styles()
         self.premiere_categorie = True
         self.base_titres = 2
-        self.codes: list[str] = []
+        self.codes: list[tuple[str, str]] = []
+        self.categorie = ""                  # titre ## courant, rappelé sur chaque fiche
+        self.cartes = 0
         self.conteneur = self.doc            # corps, ou cellule d'un encadré
         self._cellule_vierge = False
         self.largeur_dispo = self.largeur
@@ -513,6 +589,13 @@ class Redacteur:
         if self.conteneur is self.doc:
             t = self.doc.add_table(rows=lignes, cols=colonnes)
         else:
+            if self._cellule_vierge:
+                # Le paragraphe vide d'une cellule neuve reste, réduit à rien : LibreOffice
+                # y lit si la rangée est liée à la suivante (une fiche ne se coupe pas).
+                vide = self.conteneur.paragraphs[0]
+                vide.paragraph_format.space_before = vide.paragraph_format.space_after = Pt(0)
+                vide.paragraph_format.line_spacing = Pt(1)
+                vide.add_run("").font.size = Pt(1)
             t = self.conteneur.add_table(rows=lignes, cols=colonnes)
             self._cellule_vierge = False
         t.autofit = False
@@ -763,6 +846,14 @@ class Redacteur:
         code = CodeCouleur(self.r)
         premiers = True
         entrees = [(n, t) for n, t in titres if n <= 2]
+        if self.r["cartes"]:                  # « Empathie · Respect · Tolérance » sur une ligne
+            groupees: list[tuple[int, str]] = []
+            for n, t in entrees:
+                if n == 2 and groupees and groupees[-1][0] == 2:
+                    groupees[-1] = (2, groupees[-1][1] + "\u00a0\u00a0·  " + t)
+                else:
+                    groupees.append((n, t))
+            entrees = groupees
         for i, (n, texte) in enumerate(entrees):
             e = self.doc.add_paragraph()
             pf = e.paragraph_format
@@ -850,9 +941,21 @@ class Redacteur:
             self.sommaire(titres)
         self.suite(blocs)
 
+    def _niveau(self, b: Noeud) -> int:
+        """Niveau d'un titre (1 = catégorie, 2 = sous-catégorie…), 0 sinon."""
+        return int(b.tag[1]) - self.base_titres + 1 if re.fullmatch(r"h[1-6]", b.tag) else 0
+
     def suite(self, blocs: list[Noeud]) -> None:
         i = 0
         while i < len(blocs):
+            if self.r["cartes"] and self.conteneur is self.doc and self._niveau(blocs[i]) == 2:
+                j = i + 1
+                while j < len(blocs) and not 1 <= self._niveau(blocs[j]) <= 2:
+                    j += 1
+                if j > i + 1:
+                    self.carte(blocs[i], blocs[i + 1:j])
+                    i = j
+                    continue
             suivant = blocs[i + 1] if i + 1 < len(blocs) else None
             i += 2 if self.bloc(blocs[i], suivant) else 1
 
@@ -880,6 +983,10 @@ class Redacteur:
             self.encadre(b)
         elif t == "table":
             self.tableau(b)
+            legende = self._legende(suivant)
+            if legende and re.match(r"tableau\b", legende, re.I):
+                self._para("Caption").add_run(typographie(legende))
+                return True
         elif t == "pre":
             self.code(b)
         elif t in ("div", "details", "section", "article"):
@@ -898,6 +1005,7 @@ class Redacteur:
         n = max(1, min(4, n))
         if n == 1:
             self.couleurs.nouvelle_categorie()
+            self.categorie = " ".join(noeud.texte().split())
         self.couleurs.niveau_courant = n
         fort, clair = self.couleurs.niveau(n)
         p = self._para(f"Heading {n}")
@@ -993,10 +1101,8 @@ class Redacteur:
             return " ".join(enfants[k].texte().split()), k + 1
         return "", 0
 
-    def encadre(self, bq: Noeud) -> None:
-        """Python-Markdown réunit en un seul bloc des citations séparées par une
-        ligne vide : chaque paragraphe qui s'ouvre sur un libellé connu
-        (« Exemple », « À retenir »…) recommence donc un encadré."""
+    def _groupes(self, bq: Noeud) -> list[list[Noeud]]:
+        """Les paragraphes d'une citation, regroupés sous leur libellé."""
         groupes: list[list[Noeud]] = []
         for b in bq.blocs():
             libelle, _ = self._libelle(b)
@@ -1004,7 +1110,22 @@ class Redacteur:
                 groupes.append([b])
             else:
                 groupes[-1].append(b)
-        for g in groupes:
+        return groupes
+
+    @staticmethod
+    def _sans_libelle(p: Noeud, sauter: int) -> Noeud:
+        """Le paragraphe sans le libellé en gras (ni les deux-points) qui l'ouvre."""
+        reste = Noeud("p")
+        reste.enfants = list(p.enfants[sauter:])
+        if reste.enfants and isinstance(reste.enfants[0], str):
+            reste.enfants[0] = re.sub(r"^\s*[:\-—–]\s*", "", reste.enfants[0])
+        return reste
+
+    def encadre(self, bq: Noeud) -> None:
+        """Python-Markdown réunit en un seul bloc des citations séparées par une
+        ligne vide : chaque paragraphe qui s'ouvre sur un libellé connu
+        (« Exemple », « À retenir »…) recommence donc un encadré."""
+        for g in self._groupes(bq):
             boite = Noeud("blockquote")
             boite.enfants = list(g)
             self._encadre(boite)
@@ -1061,11 +1182,8 @@ class Redacteur:
                     r = p.add_run(libelle.rstrip(" :\u00a0") + "\u00a0: ")
                     r.bold = True
                     r.font.color.rgb = rgb(foncee(bord, 0.1))
-                    reste = Noeud("p")
-                    reste.enfants = list(premier.enfants[sauter:])
-                    if reste.enfants and isinstance(reste.enfants[0], str):
-                        reste.enfants[0] = re.sub(r"^\s*[:\-—–]\s*", "", reste.enfants[0])
-                    self.runs(p, reste, Format(italique=True) if genre == "citation" else None)
+                    self.runs(p, self._sans_libelle(premier, sauter),
+                              Format(italique=True) if genre == "citation" else None)
                 else:
                     self.runs(p, premier)
                 self.nettoyer_bords(p)
@@ -1080,10 +1198,189 @@ class Redacteur:
             self.conteneur, self._cellule_vierge, self.largeur_dispo = avant
         self._apres_tableau()
 
+    # -- fiches (docx.cartes) ---------------------------------------------------
+    def _rangees(self, blocs: list[Noeud]) -> list[tuple[str, str, list[Noeud]]]:
+        """Le contenu d'une fiche en rangées (libellé, genre, blocs) : chaque
+        « **Libellé** : … », dans une citation ou non, ouvre la sienne ; le
+        reste (puces, tableaux, schémas) occupe toute la largeur."""
+        rangees: list[tuple[str, str, list[Noeud]]] = []
+        attend = False                        # libellé seul sur sa ligne : la suite est son contenu
+        for b in blocs:
+            if b.tag == "blockquote":
+                attend = False
+                for g in self._groupes(b):
+                    libelle, sauter = self._libelle(g[0])
+                    genre = genre_encadre(libelle)[0] if libelle else ""
+                    if genre:
+                        rangees.append((libelle, genre, [self._sans_libelle(g[0], sauter), *g[1:]]))
+                    else:
+                        rangees.append(("", "", g))
+                continue
+            libelle, sauter = self._libelle(b)
+            if libelle and len(libelle) <= 34:
+                suite = b.enfants[sauter] if sauter < len(b.enfants) else ""
+                if libelle.endswith(":") or (isinstance(suite, str) and suite.lstrip().startswith(":")):
+                    reste = self._sans_libelle(b, sauter)
+                    attend = not reste.texte().strip()
+                    rangees.append((libelle, genre_encadre(libelle)[0] or "libre",
+                                    [] if attend else [reste]))
+                    continue
+            if rangees and (attend or not rangees[-1][0]):
+                rangees[-1][2].append(b)
+            else:
+                rangees.append(("", "", [b]))
+            attend = attend and b.tag not in ("ul", "ol", "table", "pre")
+        return [r for r in rangees if r[2]]
+
+    @staticmethod
+    def _capitale(p: Noeud) -> None:
+        """Majuscule au premier mot : dans une fiche, le texte ne suit plus les
+        deux-points de son libellé mais ouvre sa cellule."""
+        noeud = p
+        while noeud.enfants:
+            premier = next((k for k, e in enumerate(noeud.enfants)
+                            if not isinstance(e, str) or e.strip()), None)
+            if premier is None:
+                return
+            e = noeud.enfants[premier]
+            if isinstance(e, str):
+                debut = len(e) - len(e.lstrip())
+                noeud.enfants[premier] = e[:debut] + e[debut:debut + 1].upper() + e[debut + 1:]
+                return
+            if e.tag == "code":
+                return
+            noeud = e
+
+    def _marges_cellule(self, cel, **cotes: int) -> None:
+        marges = poser(cel._tc.get_or_add_tcPr(), "tcMar")
+        for cote in ("top", "left", "bottom", "right"):
+            if cote in cotes:
+                el = OxmlElement(f"w:{cote}")
+                el.set(qn("w:w"), str(cotes[cote]))
+                el.set(qn("w:type"), "dxa")
+                marges.append(el)
+
+    def carte(self, titre: Noeud, blocs: list[Noeud]) -> None:
+        """Une fiche : titre en bandeau (style Titre 2, il reste dans le
+        sommaire), libellés à gauche, contenu à droite. Elle ne se coupe pas
+        entre deux pages, sauf si elle en remplit une à elle seule."""
+        rangees = self._rangees(blocs)
+        self.couleurs.niveau_courant = 2
+        fort, clair = self.couleurs.ici()
+        c1, c3 = 2.55, 5.2                    # colonne des libellés, rappel de la catégorie
+        largeurs = [c1, self.largeur - c1 - c3, c3]
+        t = self._table(1 + len(rangees), 3, largeurs)
+        t.alignment = WD_TABLE_ALIGNMENT.CENTER
+        bords = poser(t._tbl.tblPr, "tblBorders")
+        for cote in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            el = OxmlElement(f"w:{cote}")
+            if cote == "insideV":
+                el.set(qn("w:val"), "nil")
+            else:
+                for k, v in (("val", "single"), ("sz", "4" if cote == "insideH" else "8"), ("space", "0"),
+                             ("color", "DDE1E6" if cote == "insideH" else _hex(fort))):
+                    el.set(qn(f"w:{k}"), v)
+            bords.append(el)
+
+        # Bandeau
+        cel = t.cell(0, 0).merge(t.cell(0, 1))
+        rappel = t.cell(0, 2)
+        for c in (cel, rappel):
+            poser(c._tc.get_or_add_tcPr(), "shd", val="clear", color="auto", fill=_hex(fort))
+            poser(c._tc.get_or_add_tcPr(), "vAlign", val="center")
+            self._marges_cellule(c, top=55, bottom=55, left=150, right=150)
+        p = cel.paragraphs[0]
+        p.style = self.doc.styles["Heading 2"]
+        p.paragraph_format.space_before = p.paragraph_format.space_after = Pt(0)
+        self.runs(p, titre, Format(couleur="#FFFFFF", taille=self.taille + 1.5))
+        self.nettoyer_bords(p)
+        p = rappel.paragraphs[0]
+        p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        p.paragraph_format.space_after, p.paragraph_format.line_spacing = Pt(0), 1.0
+        r = p.add_run(typographie(self.categorie))
+        r.font.size = Pt(8.5)
+        r.font.color.rgb = rgb(melanger(clair, "#FFFFFF", 0.7))
+
+        avant = (self.conteneur, self._cellule_vierge, self.largeur_dispo)
+        try:
+            for i, (libelle, genre, contenu) in enumerate(rangees, 1):
+                bord, fond = next(((b, f) for _, g, b, f in _ENCADRES if g == genre), (None, None))
+                if genre == "definition":
+                    fond = "#FFFFFF"
+                elif genre == "retenir":
+                    fond = clair
+                encre = foncee(bord, 0.1) if bord and genre != "definition" else fort
+                if libelle:
+                    gauche = t.cell(i, 0)
+                    cel = t.cell(i, 1).merge(t.cell(i, 2))
+                    self._marges_cellule(gauche, top=75, bottom=75, left=150, right=60)
+                    m = re.match(r"^(.*?)\s*\((.+)\)$", libelle.rstrip(" :\u00a0"))
+                    principal, precision = m.groups() if m else (libelle.rstrip(" :\u00a0"), "")
+                    q = gauche.paragraphs[0]
+                    q.paragraph_format.space_after, q.paragraph_format.line_spacing = Pt(0), 1.05
+                    r = q.add_run(typographie(principal))
+                    r.bold, r.font.size = True, Pt(self.taille - 1)
+                    r.font.color.rgb = rgb(encre)
+                    if precision:
+                        q = gauche.add_paragraph()
+                        q.paragraph_format.space_after, q.paragraph_format.line_spacing = Pt(0), 1.0
+                        r = q.add_run(typographie(precision))
+                        r.font.size = Pt(self.taille - 2.5)
+                        r.font.color.rgb = rgb(encre)
+                    if fond:
+                        poser(gauche._tc.get_or_add_tcPr(), "shd", val="clear", color="auto", fill=_hex(fond))
+                    self._marges_cellule(cel, top=75, bottom=75, left=60, right=150)
+                    self.largeur_dispo = self.largeur - c1 - 0.4
+                else:
+                    cel = t.cell(i, 0).merge(t.cell(i, 2))
+                    self._marges_cellule(cel, top=90, bottom=75, left=150, right=150)
+                    self.largeur_dispo = self.largeur - 0.55
+                if fond:
+                    poser(cel._tc.get_or_add_tcPr(), "shd", val="clear", color="auto", fill=_hex(fond))
+                if libelle and contenu[0].tag == "p":
+                    self._capitale(contenu[0])
+                self.conteneur, self._cellule_vierge = cel, True
+                self.suite(contenu)
+                self._finir_cellule(cel)
+        finally:
+            self.conteneur, self._cellule_vierge, self.largeur_dispo = avant
+        self._insecable(t, blocs)
+        self.cartes += 1
+        self._apres_tableau()
+
+    @staticmethod
+    def _finir_cellule(cel) -> None:
+        """Pas d'espace perdu en bas d'une cellule (Word exige qu'elle finisse
+        par un paragraphe : après un tableau, il est réduit à rien)."""
+        for q in cel.paragraphs:
+            if q.style.name == "Normal":
+                q.paragraph_format.space_after = Pt(3)
+        if cel.paragraphs:
+            cel.paragraphs[-1].paragraph_format.space_after = Pt(0)
+
+    def _insecable(self, t, blocs: list[Noeud]) -> None:
+        """Garde une fiche d'un seul tenant : lignes insécables, chacune liée à
+        la suivante. Une fiche plus longue qu'une page se coupe entre ses
+        rangées."""
+        schemas = sum("SCHEMATRANSCRIPTOR" in b.texte() for b in blocs)
+        poids = sum(len(b.texte()) for b in blocs) + 1500 * schemas
+        lignes = list(t.rows)
+        for k, ligne in enumerate(lignes):
+            if poids < 3600 or len("".join(c.text for c in ligne.cells)) < 900:
+                ligne._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+            if k < len(lignes) - 1 and (poids < 3600 or k == 0):
+                for p in ligne._tr.iter(qn("w:p")):
+                    poser(p.get_or_add_pPr(), "keepNext")
+
     def _apres_tableau(self) -> None:
         """Un petit espace après un tableau (Word colle sinon le paragraphe
-        suivant, ou fusionne deux tableaux consécutifs)."""
-        p = self._para()
+        suivant, ou fusionne deux tableaux consécutifs). Dans une cellule,
+        python-docx a déjà ajouté ce paragraphe."""
+        dernier = self.conteneur.paragraphs[-1] if self.conteneur is not self.doc and \
+            self.conteneur.paragraphs else None
+        p = dernier if dernier is not None and not dernier.text and \
+            dernier._p.getprevious() is not None and _local(dernier._p.getprevious().tag) == "tbl" \
+            else self._para()
         p.paragraph_format.space_after = Pt(0)
         p.paragraph_format.line_spacing = Pt(7)
         r = p.add_run("")
@@ -1105,21 +1402,32 @@ class Redacteur:
         ncol = max(len(c) for _, c in rangees)
         fort, clair = self.couleurs.ici()
 
-        # Largeurs : proportionnelles au texte des colonnes, 2,2 cm au moins.
+        for _, cellules in rangees:              # « 5. Estime » : le numéro reste avec son mot
+            for c in cellules:
+                if c.enfants and isinstance(c.enfants[0], str):
+                    c.enfants[0] = re.sub(r"^(\s*\d{1,2}[.)]) +", "\\1\u00a0", c.enfants[0])
+
+        # Largeurs : proportionnelles au texte des colonnes, 2,2 cm au moins et
+        # assez pour le mot le plus long (Word le couperait en deux).
         largeur = self.largeur_dispo
         longueurs = []
         for j in range(ncol):
             textes = [len(" ".join(c[j].texte().split())) for _, c in rangees if j < len(c)]
             longueurs.append(max(4.0, 0.6 * max(textes or [4]) + 0.4 * (sum(textes) / max(1, len(textes)))))
-        mini = min(2.2, largeur / ncol)
-        largeurs = [max(mini, largeur * x / sum(longueurs)) for x in longueurs]
-        for _ in range(4):                       # ramène le total à la largeur disponible
+        signe = (self.taille - 1) * 0.0353 * 0.56            # largeur moyenne d'une lettre grasse, en cm
+        mots = [max((len(m) for _, c in rangees if j < len(c)
+                     for m in re.split(r"[ \t\r\n/]+|(?<=-)", c[j].texte())), default=0) for j in range(ncol)]
+        minis = [min(max(2.2, m * signe + 0.45), 0.5 * largeur) for m in mots]
+        if sum(minis) > largeur:
+            minis = [min(2.2, largeur / ncol)] * ncol
+        largeurs = [max(m, largeur * x / sum(longueurs)) for m, x in zip(minis, longueurs)]
+        for _ in range(6):                       # ramène le total à la largeur disponible
             exces = sum(largeurs) - largeur
-            souples = [k for k, w in enumerate(largeurs) if w > mini + 0.01]
+            souples = [k for k, w in enumerate(largeurs) if w > minis[k] + 0.01]
             if exces <= 0.01 or not souples:
                 break
             for k in souples:
-                largeurs[k] = max(mini, largeurs[k] - exces / len(souples))
+                largeurs[k] = max(minis[k], largeurs[k] - exces / len(souples))
 
         t = self._table(len(rangees), ncol, largeurs)
         t.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -1221,8 +1529,9 @@ class Redacteur:
         naturelle = (largeur_css * 2.54 / 96) if largeur_css else px_l * 2.54 / max(dpi, 72)
         largeur = min(self.largeur_dispo - 0.4, max(4.0, naturelle))
         hauteur = largeur * px_h / max(px_l, 1)
-        if hauteur > 17.5:
-            largeur *= 17.5 / hauteur
+        limite = 17.5 if self.conteneur is self.doc else 12.5    # dans une fiche : qu'elle tienne sur la page
+        if hauteur > limite:
+            largeur *= limite / hauteur
         p = self._para()
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         p.paragraph_format.space_before = Pt(6)
@@ -1233,20 +1542,31 @@ class Redacteur:
             self._para("Caption").add_run(typographie(legende))
 
     def schema(self, i: int, suivant: Optional[Noeud]) -> bool:
-        code = self.codes[i]
+        genre, code = self.codes[i]
         legende = self._legende(suivant)
         png, erreur = (None, "schémas désactivés dans les consignes")
         if self.dessinateur:
             fort, clair = self.couleurs.ici()
-            png, erreur = self.dessinateur.dessiner(code, fort, clair, self.couleurs.palette)
+            png, erreur = self.dessinateur.dessiner(genre, code, fort, clair, self.couleurs.palette,
+                                                    self.largeur_dispo - 0.4)
         if png:
             from docx.image.image import Image as ImageDocx
-            px = ImageDocx.from_file(str(png)).px_width
-            self._inserer_image(png, px / 2, legende)
+            px = ImageDocx.from_file(str(png)).px_width / 2
+            if genre == "mermaid" and self.conteneur is not self.doc:
+                px *= 0.82                    # dans une fiche : même taille de texte que les autres schémas
+            self._inserer_image(png, px, legende)
             self.schemas += 1
             return legende is not None
         self.schemas_rates += 1
         self.avertissements.append(f"schéma {i + 1} non dessiné : {erreur}")
+        if genre != "mermaid":
+            try:
+                self._schema_en_tableau(genre, code)
+            except ValueError:
+                self._run(self._para(), code, Format(italique=True))
+            if legende:
+                self._para("Caption").add_run(typographie(legende))
+            return legende is not None
         fort, _ = self.couleurs.ici()
         p = self._para()
         r = p.add_run("Schéma : ")
@@ -1258,6 +1578,18 @@ class Redacteur:
         if legende:
             self._para("Caption").add_run(typographie(legende))
         return legende is not None
+
+    def _schema_en_tableau(self, genre: str, code: str) -> None:
+        entete_, lignes = dessins.en_lignes(genre, dessins.lire(genre, code))
+        table = Noeud("table")
+        for k, ligne in enumerate([entete_, *lignes]):
+            tr = Noeud("tr")
+            for x in ligne:
+                cel = Noeud("td" if k else "th")
+                cel.enfants = [x.replace("**", "")]
+                tr.enfants.append(cel)
+            table.enfants.append(tr)
+        self.tableau(table)
 
     def image_locale(self, img: Noeud, suivant: Optional[Noeud]) -> bool:
         src = (img.attrs.get("src") or "").replace("\\", "/")
@@ -1339,6 +1671,8 @@ def main() -> int:
     ap.add_argument("source")
     ap.add_argument("--sortie", required=True)
     ap.add_argument("--consignes", help="fichier de consignes dont l'en-tête docx: règle le document")
+    ap.add_argument("--consignes-matiere", help="consignes propres à la matière : leur docx: "
+                    "complète celui des consignes générales")
     ap.add_argument("--titre", default="")
     ap.add_argument("--surtitre")
     ap.add_argument("--sous-titre", default="")
@@ -1357,6 +1691,11 @@ def main() -> int:
         avert += [f"Consignes « {Path(a.consignes).stem} » : {x}" for x in c.avertissements]
     else:
         reglages, _ = entete.reglages_docx({})
+    if a.consignes_matiere:
+        meta, _, erreurs = entete.separer(Path(a.consignes_matiere).read_text(encoding="utf-8-sig",
+                                                                              errors="replace"))
+        reglages, x = entete.reglages_docx(meta, base=reglages)
+        avert += [f"Consignes de la matière « {Path(a.consignes_matiere).stem} » : {y}" for y in erreurs + x]
     red = Redacteur(
         reglages, titre=a.titre, surtitre=a.surtitre if a.surtitre is not None else reglages["surtitre"],
         sous_titre=a.sous_titre, couleur_matiere=a.couleur, etiquette=a.etiquette,
@@ -1365,7 +1704,8 @@ def main() -> int:
         dossier_images=Path(a.images) if a.images else src.resolve().parent / "schemas")
     red.produire(src.read_text(encoding="utf-8-sig", errors="replace"))
     ecrit = red.enregistrer(Path(a.sortie))
-    print(json.dumps({"sortie": str(ecrit), "schemas": red.schemas, "schemas_rates": red.schemas_rates,
+    print(json.dumps({"sortie": str(ecrit), "fiches": red.cartes, "schemas": red.schemas,
+                      "schemas_rates": red.schemas_rates,
                       "avertissements": avert + red.avertissements}, ensure_ascii=False))
     return 0
 

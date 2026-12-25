@@ -606,7 +606,7 @@ ul.encours li[data-statut="erreur"] .d{color:var(--red);white-space:normal}
             <button class="action" id="a-word" type="button"
                     title="Remettre en page tous les Word avec l'en-tête docx: actuel des consignes, sans relancer Claude">Refaire les Word</button>
             <button class="action" id="a-consignes" type="button"
-                    title="Les consignes du mode année : horaire, notes de séance, fiches, infos">Consignes</button>
+                    title="Les consignes du mode année : horaire, notes de séance, fiches, infos — et, dans « Matières », celles propres à une matière">Consignes</button>
           </div>
         </section>
       </div>
@@ -1406,6 +1406,7 @@ function afficherMatieres() {
     if (b.dataset.act === "infos" && m.infos) api.ouvrir_annee_chemin(m.infos.chemin);
     if (b.dataset.act === "dossier") api.ouvrir_annee_chemin(m.chemin);
     if (b.dataset.act === "doc" && b.dataset.chemin) api.ouvrir_annee_chemin(b.dataset.chemin);
+    if (b.dataset.act === "consignes") api.ouvrir_consignes_annee(m.nom);
     if (b.dataset.act === "details") {
       if (matieresOuvertes.has(m.nom)) matieresOuvertes.delete(m.nom); else matieresOuvertes.add(m.nom);
       afficherMatieres();
@@ -1486,6 +1487,10 @@ function detailsMatiere(m, i) {
     <h4>Séances enregistrées · ${seances.length}</h4>
     ${seances.length ? `<table>${seances.map(ligneSeance).join("")}</table>`
       : `<p class="vide-d">Aucune pour l'instant.</p>`}
+    ${m.consignes ? `<h4>Consignes propres à cette matière</h4>
+      <table><tr><td class="quoi">Notes et fiches</td><td><button class="lien" type="button" data-i="${i}" data-act="consignes"
+        title="S'ajoutent aux consignes communes pour les notes et les fiches de cette matière">${
+        echapper(m.consignes)}</button></td><td class="etat"></td></tr></table>` : ""}
   </div>`;
 }
 function pluriel(n, un, plusieurs) {

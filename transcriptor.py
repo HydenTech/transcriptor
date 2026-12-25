@@ -26,6 +26,7 @@ import threading
 import time
 import traceback
 import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -1828,6 +1829,7 @@ NOTES_SEANCE = "Notes de séance"
 FICHES_MATIERE = "Fiches matière"
 INFOS_MATIERE = "Infos matière"
 LECTURE_HORAIRE = "Horaire"
+MATIERES = "Matières"                   # sous-dossier des consignes propres à une matière
 TRAVAIL = an.DOSSIER_TECHNIQUE          # « _Transcriptor » dans chaque matière
 BUDGET_SUPPORTS_FICHES = 170_000        # caractères de supports reproduits pour les fiches
 BUDGET_NOTES_LOT = 150_000              # caractères de notes de séance par passage de Claude
@@ -1836,7 +1838,8 @@ BUDGET_SUPPORTS_INFOS = 60_000
 
 def installer_modeles_annee() -> None:
     """Comme installer_modeles(), pour les consignes du mode année
-    (Documents\\Transcriptor\\Consignes\\Année)."""
+    (Documents\\Transcriptor\\Consignes\\Année) et celles propres à une
+    matière (sous-dossier Matières)."""
     CONSIGNES_ANNEE.mkdir(parents=True, exist_ok=True)
     registre = CONSIGNES_ANNEE / ".modeles_livres"
     try:
@@ -1844,14 +1847,18 @@ def installer_modeles_annee() -> None:
     except OSError:
         livres = set()
     change = False
-    for src in sorted(MODELES_ANNEE_APP.glob("*.md")) if MODELES_ANNEE_APP.is_dir() else []:
-        cible = CONSIGNES_ANNEE / src.name
-        if not cible.exists() and src.name not in livres:
+    modeles = [(src, src.name) for src in sorted(MODELES_ANNEE_APP.glob("*.md"))]
+    modeles += [(src, f"{MATIERES}/{src.name}")
+                for src in sorted((MODELES_ANNEE_APP / "matieres").glob("*.md"))]
+    for src, nom in modeles:
+        cible = CONSIGNES_ANNEE / nom
+        if not cible.exists() and nom not in livres:
+            cible.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, cible)
-            noter(f"consignes année : modèle « {src.stem} » installé")
+            noter(f"consignes année : modèle « {nom} » installé")
             change = True
-        if src.name not in livres:
-            livres.add(src.name)
+        if nom not in livres:
+            livres.add(nom)
             change = True
     if change:
         registre.write_text("\n".join(sorted(livres)) + "\n", encoding="utf-8")
@@ -1871,6 +1878,63 @@ def consignes_annee(nom: str) -> Path:
     raise FileNotFoundError(f"Consignes « {nom} » introuvables dans {CONSIGNES_ANNEE}.")
 
 
+@dataclass
+class ConsignesMatiere:
+    """Règles propres à une matière : ce qui s'ajoute aux notes de séance et
+    aux fiches, et le fichier dont l'en-tête docx: complète la mise en page."""
+    chemin: Path
+    notes: str = ""
+    fiches: str = ""
+
+
+def fichier_consignes_matiere(m: an.Matiere) -> Optional[Path]:
+    """Le fichier de Consignes\\Année\\Matières au nom de la matière (complet,
+    court, ou celui de son dossier), ou None. Contrairement aux consignes
+    communes, pas de repli sur le modèle livré : le supprimer suffit pour
+    revenir aux consignes communes."""
+    noms = {an.plat(x) for x in m.noms()}
+    dossier = CONSIGNES_ANNEE / MATIERES
+    if not dossier.is_dir():
+        return None
+    return next((p for p in sorted(dossier.glob("*.md")) if an.plat(p.stem) in noms), None)
+
+
+def consignes_de_matiere(m: an.Matiere) -> Optional[ConsignesMatiere]:
+    """Les consignes propres à une matière, ou None. Leur texte se range sous
+    « # Notes de séance » et « # Fiches » ; sans titre, il vaut pour les
+    fiches."""
+    try:
+        installer_modeles_annee()
+    except Exception as exc:  # noqa: BLE001
+        noter(f"consignes année : installation impossible ({exc})")
+    chemin = fichier_consignes_matiere(m)
+    if not chemin:
+        return None
+    try:
+        corps = entete.lire(chemin).corps
+    except OSError as exc:
+        noter(f"consignes de matière illisibles ({chemin.name}) : {exc}")
+        return None
+    parties: dict[str, list[str]] = {"notes": [], "fiches": []}
+    cle, dans_code = "fiches", False
+    for ligne in corps.splitlines():
+        if ligne.lstrip().startswith("```"):
+            dans_code = not dans_code
+        titre = None if dans_code else re.match(r"^#\s+(.+?)\s*$", ligne)
+        if titre:
+            cle = "notes" if an.plat(titre.group(1)).startswith("notes") else "fiches"
+        else:
+            parties[cle].append(ligne)
+    return ConsignesMatiere(chemin, notes="\n".join(parties["notes"]).strip(),
+                            fiches="\n".join(parties["fiches"]).strip())
+
+
+def bloc_consignes(corps: str, propres: str = "") -> str:
+    """Les consignes de l'étape et, s'il y en a, celles de la matière."""
+    return ("<consignes>\n" + corps.strip() + "\n</consignes>\n\n"
+            + (f"<consignes_matiere>\n{propres.strip()}\n</consignes_matiere>\n\n" if propres.strip() else ""))
+
+
 # La fiche « Infos » se rédige d'après le texte reproduit : ouvrir chaque
 # article pour en lire le titre épuisait les tours de Claude.
 OUVRIR_INFOS = (" N'ouvre un document avec Read que pour y chercher une information pratique "
@@ -1879,10 +1943,14 @@ OUVRIR_INFOS = (" N'ouvre un document avec Read que pour y chercher une informat
 SANS_LECTURE = " N'ouvre aucun fichier : tout ce qui est utile est reproduit dans l'entrée."
 
 
-def consigne_annee(genre: str) -> str:
-    """Le prompt de `claude -p` pour une étape du mode année. Pas de chevrons
-    ni de guillemets droits : claude.cmd passe par cmd.exe."""
+def consigne_annee(genre: str, propres: bool = False) -> str:
+    """Le prompt de `claude -p` pour une étape du mode année (`propres` : la
+    matière a ses propres consignes). Pas de chevrons ni de guillemets
+    droits : claude.cmd passe par cmd.exe."""
     debut = "L'entrée standard contient, entre balises : consignes, les règles à appliquer ; "
+    if propres:
+        debut += ("consignes_matiere, les règles propres à cette matière, qui complètent les "
+                  "consignes et l'emportent sur elles en cas de contradiction ; ")
     fin = (" Réponds uniquement par le Markdown final, sans préambule ni commentaire. "
            "Personne ne pourra te répondre : ne pose aucune question.")
     if genre == "horaire":
@@ -1914,7 +1982,7 @@ def consigne_annee(genre: str) -> str:
             "Rédige le document décrit par les consignes et écris-le avec l'outil Write dans le "
             "répertoire courant : un fichier par catégorie, nommés 010.md, 020.md, 030.md et "
             "ainsi de suite dans l'ordre, chaque fichier commençant par son titre de catégorie, "
-            "et le lexique dans 990.md. N'écris aucun autre fichier. Quand tout est écrit, "
+            "et le lexique, s'il est demandé, dans 990.md. N'écris aucun autre fichier. Quand tout est écrit, "
             "réponds seulement TERMINÉ. Personne ne pourra te répondre : ne pose aucune question.")
 
 
@@ -1927,7 +1995,7 @@ Tu reçois seulement ce qui est nouveau : {quoi}. Intègre-le aux fiches existan
 1. Chaque notion nouvelle va à sa place logique : complète une sous-catégorie existante, ajoute une sous-catégorie (###) dans la bonne catégorie, ou, si elle ouvre un nouveau thème, crée une catégorie : un nouveau fichier dont le numéro la place au bon endroit (025.md entre 020.md et 030.md), qui commence par son titre ##.
 2. Une notion déjà traitée est enrichie (précision, exemple, nuance, insistance de l'enseignant), jamais répétée ailleurs.
 3. Lis avec l'outil Read seulement les fichiers que tu vas modifier, puis modifie-les avec l'outil Edit. Ne réécris pas un fichier entier pour y ajouter quelques lignes. Ne supprime rien de juste : corrige seulement ce que le nouveau contredit ou précise.
-4. Complète le lexique ({lexique}) avec les nouveaux termes, en gardant l'ordre alphabétique.
+4. S'il y a un lexique ({lexique}), complète-le avec les nouveaux termes, en gardant l'ordre alphabétique ; s'il n'y en a pas, n'en crée pas.
 5. Respecte toutes les conventions des consignes : niveaux de titres, mots-clés en gras, encadrés, exemples concrets, tableaux, schémas.{revues}
 
 Quand tout est intégré, réponds seulement TERMINÉ — ou RIEN À AJOUTER si le nouveau n'apporte rien que les fiches ne disent déjà."""
@@ -1999,14 +2067,19 @@ def sauvegarder_version(fichier: Path, dossier: Path, garder: int = 8) -> None:
 
 
 def produire_word(md: Path, sortie: Path, consignes: Path, m: an.Matiere, *,
-                  sous_titre: str, travail: Path) -> tuple[Path, list[str]]:
-    """Markdown -> Word (generate_docx.py, dans un processus à part comme le PDF)."""
+                  sous_titre: str, travail: Path, propres: bool = False) -> tuple[Path, list[str]]:
+    """Markdown -> Word (generate_docx.py, dans un processus à part comme le PDF).
+    `propres` : l'en-tête docx: des consignes de la matière complète celui des
+    consignes communes (fiches seulement)."""
     module_requis("docx", "python-docx")
     sauvegarder_version(sortie, travail / "versions")
     commande = [sys.executable, str(DOCX_SCRIPT), str(md), "--sortie", str(sortie),
                 "--consignes", str(consignes), "--titre", m.nom, "--sous-titre", sous_titre,
                 "--couleur", m.couleur, "--etiquette", m.ue, "--cache", str(VENDOR),
                 "--images", str(travail / "schemas")]
+    de_matiere = consignes_de_matiere(m) if propres else None
+    if de_matiere:
+        commande += ["--consignes-matiere", str(de_matiere.chemin)]
     proc = suivre(subprocess.Popen(commande, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    creationflags=NO_WINDOW))
     try:
@@ -2499,10 +2572,14 @@ class Chantier:
                 self.tache(f"f:{m.nom}", "fiches", m.nom,
                            "Fiches résumés · tout réécrire" if reecrire else "Fiches résumés")
                 self.tache(f"i:{m.nom}", "infos", m.nom, "Infos importantes")
-            partis = sorted(set(etat.fiches.seances) - {ps.seance.cle for ps in pm.seances})
+            partis = etat.fiches.parties_non_signalees({ps.seance.cle for ps in pm.seances})
             if partis and not reecrire:
                 self.remarque(f"{m.titre} : {len(partis)} séance(s) déjà dans les fiches n'ont plus "
                               "d'enregistrement ici (reclassées ?). « Tout réécrire » les en retire.")
+                try:
+                    etat.sauver()
+                except OSError as exc:
+                    noter(f"état de {m.titre} non enregistré : {exc}")
         if not self.taches:
             self.remarque("Tout est à jour : aucune nouvelle séance ni aucun nouveau support "
                           "depuis le dernier passage.")
@@ -2707,6 +2784,8 @@ class Chantier:
             self._preparer_supports(pm, cle)
             consignes = consignes_annee(NOTES_SEANCE)
             regles = entete.lire(consignes)
+            de_matiere = consignes_de_matiere(pm.m)
+            propres = de_matiere.notes if de_matiere else ""
             atelier = self._atelier("notes")
             morceaux = []
             for i, (c, txt) in enumerate(ps.audios, 1):
@@ -2726,13 +2805,14 @@ class Chantier:
             ) if x)
             entree = atelier / "entree_claude.txt"
             entree.write_text(
-                "<consignes>\n" + regles.corps.strip() + "\n</consignes>\n\n"
-                "<seance>\n" + seance + "\n</seance>\n\n"
+                bloc_consignes(regles.corps, propres)
+                + "<seance>\n" + seance + "\n</seance>\n\n"
                 "<vocabulaire>\n" + (", ".join(x for x in (pm.m.vocabulaire, pm.vocabulaire) if x) or "—")
                 + "\n</vocabulaire>\n\n"
                 "<transcription>\n" + "\n\n".join(morceaux) + "\n</transcription>\n", encoding="utf-8")
             etape = EtapeAnnee(self, cle, pm.travail, self._options_claude(regles), consignes)
-            md, usage = executer_claude(etape, consigne_annee("notes"), entree, Jalons({}), tours=6)
+            md, usage = executer_claude(etape, consigne_annee("notes", bool(propres)), entree,
+                                        Jalons({}), tours=6)
             if len(md.split()) < 40:
                 raise RuntimeError(f"Notes presque vides ({len(md.split())} mots). Détail : claude.log "
                                    f"dans « {pm.travail} ».")
@@ -2827,7 +2907,8 @@ class Chantier:
             if detail != "rien de nouveau" or not sortie.is_file():
                 self.maj_tache(cf, avancement=0.95, detail="Mise en page Word")
                 ecrit, avert = produire_word(md_fiches, sortie, consignes_annee(FICHES_MATIERE), pm.m,
-                                             sous_titre=self._sous_titre(pm), travail=pm.travail)
+                                             sous_titre=self._sous_titre(pm), travail=pm.travail,
+                                             propres=True)
                 for x in avert:
                     self.remarque(f"{pm.m.titre} : {x}")
             self.maj_tache(cf, statut="fait", avancement=1.0,
@@ -2853,6 +2934,8 @@ class Chantier:
         existantes, découpées en une partie par catégorie dans l'atelier."""
         consignes = consignes_annee(FICHES_MATIERE)
         regles = entete.lire(consignes)
+        de_matiere = consignes_de_matiere(pm.m)
+        propres = de_matiere.fiches if de_matiere else ""
         atelier = self._atelier("fiches")
         ajout = bool(existant.strip())
         avant = suivi.mots(existant)
@@ -2875,11 +2958,11 @@ class Chantier:
                         + ". Corrige ce qui la concerne, sans rien dupliquer.") if revues else "")
             tete = "<mission>\n" + mission + "\n</mission>\n\n"
         else:
-            tete = ("<sortie>\nÉcris les fichiers 010.md, 020.md… et 990.md (lexique) dans ce "
-                    f"dossier (le répertoire courant) : {atelier}\n</sortie>\n\n")
+            tete = ("<sortie>\nÉcris les fichiers 010.md, 020.md… et 990.md (lexique, s'il est demandé) "
+                    f"dans ce dossier (le répertoire courant) : {atelier}\n</sortie>\n\n")
         entree = atelier / "entree_claude.txt"
         entree.write_text(
-            "<consignes>\n" + regles.corps.strip() + "\n</consignes>\n\n" + tete
+            bloc_consignes(regles.corps, propres) + tete
             + "<matiere>\n" + self._bloc_matiere(pm) + "\n</matiere>\n\n"
             + "<notes>\n" + (blocs_notes or ("Aucune nouvelle séance." if ajout else
                                              "Aucune séance enregistrée : rédige à partir des supports."))
@@ -2888,7 +2971,8 @@ class Chantier:
         etape.supports = remis
         # Un tour par fichier écrit ou complété, et de quoi ouvrir chaque
         # document remis (un long PDF se lit en plusieurs fois).
-        reponse, usage = executer_claude(etape, consigne_annee("fiches_ajout" if ajout else "fiches"),
+        reponse, usage = executer_claude(etape, consigne_annee("fiches_ajout" if ajout else "fiches",
+                                                               bool(propres)),
                                          entree, Jalons({}), outils=("Read", "Write", "Edit"),
                                          tours=min(150, 60 + 3 * len(remis)))
         parties = suivi.parties_dans(atelier)
@@ -3037,7 +3121,7 @@ class Chantier:
                         continue
                     ecrit, avert = produire_word(md, pm.dossier / f"{nom_fichier_matiere(pm.m)} - {suffixe}.docx",
                                                  consignes_annee(modele), pm.m, sous_titre=sous_titre,
-                                                 travail=pm.travail)
+                                                 travail=pm.travail, propres=modele == FICHES_MATIERE)
                     faits.append(ecrit.name)
                     for x in avert:
                         self.remarque(f"{pm.m.titre} : {x}")
@@ -3168,6 +3252,7 @@ def instantane_annee(a: an.Annee, chantier: Optional[Chantier]) -> dict[str, Any
                 "audios": len(audios), "transcrits": sum(1 for c in audios if transcrits.get(c.audio.relatif)),
                 "notes": sum(1 for n in notes.values() if n.is_file()), "supports": len(sources),
                 "a_convertir": len(illisibles), "documents": detail_docs, "detail_seances": detail_seances,
+                "consignes": propres.name if (propres := fichier_consignes_matiere(m)) else "",
                 "dans_fiches": dans_fiches, "nouvelles": len(seances) - dans_fiches,
                 "docs_nouveaux": 0 if docs_a_jour else sum(
                     1 for r, q in documents.items()
@@ -3634,6 +3719,10 @@ class Passerelle:
             return {"erreur": "Un traitement est en cours sur une autre année : arrête-le d'abord."}
         self._annee = an.Annee(p)
         ecrire_reglages(annee_chemin=str(p))
+        try:
+            installer_modeles_annee()
+        except Exception as exc:  # noqa: BLE001
+            noter(f"consignes année : installation impossible ({exc})")
         return self.etat_annee()
 
     def etat_annee(self) -> dict[str, Any]:
@@ -3737,12 +3826,23 @@ class Passerelle:
         ouvrir_fichier(p)
         return {}
 
-    def ouvrir_consignes_annee(self) -> None:
+    def ouvrir_consignes_annee(self, matiere: str = "") -> dict[str, Any]:
+        """Le dossier des consignes du mode année, ou le fichier propre à une
+        matière."""
         try:
             installer_modeles_annee()
         except Exception:  # noqa: BLE001
             CONSIGNES_ANNEE.mkdir(parents=True, exist_ok=True)
-        ouvrir_fichier(CONSIGNES_ANNEE)
+        if not matiere:
+            ouvrir_fichier(CONSIGNES_ANNEE)
+            return {}
+        h = self._annee.charger_horaire() if self._annee else None
+        m = h.matiere(matiere) if h else None
+        propres = fichier_consignes_matiere(m) if m else None
+        if not propres:
+            return {"erreur": f"Pas de consignes propres à « {matiere} »."}
+        ouvrir_fichier(propres)
+        return {}
 
     def _lancer_chantier(self, options: dict[str, Any]) -> dict[str, Any]:
         a = self._annee

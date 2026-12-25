@@ -371,6 +371,7 @@ Les consignes de chaque étape (*Horaire*, *Notes de séance*, *Fiches matière*
 | `palette` | `rose, bleu, violet, vert, orange, turquoise` | Ordre des couleurs (aussi : rouge, jaune, gris, marron, indigo, cyan) |
 | `surtitre` | `Fiches résumés` | Petite ligne au-dessus du nom de la matière |
 | `nouvelle_page` | `oui` | Chaque catégorie commence une page |
+| `cartes` | `non` | `oui` : chaque sous-catégorie (`###`) devient une fiche encadrée, libellés à gauche, contenu à droite, jamais coupée entre deux pages |
 | `sommaire` | `oui` | Sommaire des catégories |
 | `schemas` | `oui` | Schémas dessinés en images (sinon gardés en texte) |
 | `police` / `taille_texte` | `Calibri` / `11` | Police et taille du texte courant (pt) |
@@ -380,9 +381,41 @@ Les consignes de chaque étape (*Horaire*, *Notes de séance*, *Fiches matière*
 relancer Claude. Le modèle Claude choisi dans *Traitement* sert à toutes les
 étapes, sauf si les consignes d'une étape en proposent un (bloc `claude:`).
 
+#### Une matière avec ses propres consignes
+
+Un fichier au nom de la matière dans `Consignes\Année\Matières` (son nom
+complet, son nom court ou celui de son dossier) s'ajoute aux consignes communes,
+et l'emporte sur elles :
+
+- `# Notes de séance` : ce qu'il faut relever en plus dans chaque séance ;
+- `# Fiches` : la forme et le contenu des fiches ;
+- l'en-tête `docx:` : les réglages de mise en page qui changent.
+
+Deux sont livrés. **Terminologie** : des fiches uniquement ; pour chaque valeur
+et chaque compétence, une définition courte qui garde les mots-clés, et des
+exemples donnés par la professeure, ou par un élève et validés par elle.
+**Psychologie** : une notion par fiche, avec des schémas. Pour une autre
+matière, copie l'un des deux, renomme-le et adapte-le ; pour revenir aux
+consignes communes, supprime-le. **Détails** affiche le fichier utilisé (clic :
+l'ouvre). La mise en page s'applique avec **Refaire les Word** ; le contenu, aux
+ajouts suivants, ou à toute la matière avec **Tout réécrire**.
+
+#### Les schémas
+
+En plus de Mermaid, l'app dessine elle-même cinq schémas, écrits dans un bloc de
+code, une ligne par élément :
+
+| Bloc | Pour | Une ligne |
+|---|---|---|
+| `cercles` | systèmes emboîtés (Bronfenbrenner) | `Microsystème \| famille, école` ; `centre : …` ; `temps : …` pour la flèche |
+| `frise` | stades, étapes, âges | `0-2 ans \| Sensori-moteur \| sens et actions` |
+| `pyramide` | niveaux, de la base au sommet (Maslow) | `Besoin de sécurité \| se sentir à l'abri` |
+| `cycle` | étapes qui se bouclent | `Exploration \| l'enfant s'éloigne` ; `centre : …` |
+| `continuum` | traits entre deux pôles | `Ouverture \| prudente \| curieuse` ; `pôles : faible \| élevé` |
+
 Au premier usage, l'app installe ce qu'il lui faut (python-docx, pypdf,
 pdfplumber) et télécharge une fois le moteur des schémas (Mermaid, 3,5 Mo) : il
-faut être connecté. Sans lui, les schémas restent en texte dans le Word.
+faut être connecté. Sans lui, les schémas Mermaid restent en texte dans le Word.
 
 ## Dépannage
 
@@ -467,7 +500,7 @@ gardés.
 
 **Mode année : une séance a été mal classée, puis corrigée** — elle est ajoutée
 aux fiches de sa bonne matière, mais reste dans celles de l'ancienne (un avis le
-signale) : **Tout réécrire** sur l'ancienne matière l'en retire.
+signale, une fois) : **Tout réécrire** sur l'ancienne matière l'en retire.
 
 **Mode année : « Limite d'utilisation atteinte »** — les transcriptions
 continuent, les étapes de Claude s'arrêtent. Reclique **Tout traiter** plus

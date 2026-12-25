@@ -53,9 +53,10 @@ REGLAGES_DOCX: dict[str, Any] = {
                                       # categories : une couleur par catégorie (##)
     "palette": ["rose", "bleu", "violet", "vert", "orange", "turquoise"],
     "surtitre": "Fiches résumés",     # petite ligne au-dessus du nom de la matière
+    "cartes": False,                  # oui : chaque ### et son contenu = une fiche encadrée
     "nouvelle_page": True,            # chaque catégorie (##) commence une page
     "sommaire": True,
-    "schemas": True,                  # blocs ```mermaid rendus en images
+    "schemas": True,                  # blocs ```mermaid, ```cercles et ```frise dessinés
     "police": "Calibri",
     "taille_texte": 11.0,             # pt
     "marges": "2cm",
@@ -396,8 +397,11 @@ def couleur_palette(v: Any) -> tuple[str, str]:
     return "#{:02X}{:02X}{:02X}".format(*fort), "#{:02X}{:02X}{:02X}".format(*clair)
 
 
-def reglages_docx(meta: dict) -> tuple[dict, list[str]]:
-    r = {k: (list(v) if isinstance(v, list) else v) for k, v in REGLAGES_DOCX.items()}
+def reglages_docx(meta: dict, base: Optional[dict] = None) -> tuple[dict, list[str]]:
+    """Les réglages `docx:` d'un en-tête, sur ceux par défaut — ou sur `base` :
+    les consignes propres à une matière complètent ainsi les générales."""
+    r = {k: (list(v) if isinstance(v, list) else v)
+         for k, v in (REGLAGES_DOCX if base is None else base).items()}
     brut = meta.get("docx") if isinstance(meta, dict) else None
     if brut is None:
         return r, []
@@ -432,7 +436,7 @@ def _normaliser_docx(cle: str, v: Any) -> Any:
         for n in noms:
             couleur_palette(n)                # lève ValueError si inconnue
         return noms
-    if cle in ("nouvelle_page", "sommaire", "schemas"):
+    if cle in ("cartes", "nouvelle_page", "sommaire", "schemas"):
         return vrai(v)
     if cle == "taille_texte":
         m = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(pt)?", _texte(v).strip())

@@ -11,7 +11,9 @@ pour n'y ajouter que le nouveau.
      "infos":  {… même forme …}}
 
 Une séance est « dans les fiches » tant que ses notes n'ont pas changé ; un
-document, tant que sa taille et sa date n'ont pas changé.
+document, tant que sa taille et sa date n'ont pas changé. Une séance reclassée
+dans une autre matière garde son entrée (elle ne sera pas rajoutée) ; quand
+l'avis a été donné, elle porte « signalee ».
 
 Les fiches se travaillent en parties, une par catégorie (titre ##) :
 010.md, 020.md… le lexique en 990.md. Claude complète les parties concernées
@@ -117,6 +119,16 @@ class Redaction:
 
     def date_seance(self, cle: str) -> str:
         return str((self.seances.get(cle) or {}).get("le") or "")
+
+    def parties_non_signalees(self, presentes: set[str]) -> list[str]:
+        """Les séances du document qui n'ont plus d'enregistrement dans la
+        matière (reclassées), à signaler une seule fois : elles sont notées
+        « signalee » au passage."""
+        parties = sorted(cle for cle, e in self.seances.items()
+                         if cle not in presentes and not e.get("signalee"))
+        for cle in parties:
+            self.seances[cle]["signalee"] = maintenant()
+        return parties
 
 
 class EtatMatiere:
@@ -255,7 +267,7 @@ def plan(chemins: list[Path]) -> str:
         sous = [l[4:].strip() for l in texte.splitlines() if l.startswith("### ")]
         ligne = f"- {p.name} — " + (f"## {titre}" if titre else "(introduction)") + f" ({mots(texte)} mots)"
         if sous:
-            ligne += " : " + " ; ".join(sous[:14]) + (" ; …" if len(sous) > 14 else "")
+            ligne += " : " + " ; ".join(sous[:40]) + (" ; …" if len(sous) > 40 else "")
         lignes.append(ligne)
     return "\n".join(lignes)
 

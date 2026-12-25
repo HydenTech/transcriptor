@@ -15,8 +15,9 @@ docx:
   palette: rose, bleu, violet, vert, orange, turquoise
   surtitre: Fiches résumés
   nouvelle_page: oui              # chaque catégorie commence une page
+  cartes: non                     # oui : chaque sous-catégorie (###) devient une fiche encadrée
   sommaire: oui
-  schemas: oui                    # blocs mermaid dessinés en images
+  schemas: oui                    # blocs mermaid, cercles, frise, cycle… dessinés en images
   police: Calibri
   taille_texte: 11
   marges: 2cm
@@ -48,6 +49,7 @@ Toutes ces séances forment **un seul et même cours**. Rédige des **fiches ré
 - **Encadrés** : un paragraphe qui commence par `> **Définition** :`, `> **Exemple** :`, `> **Exemple (illustration)** :`, `> **À retenir** :`, `> **Attention** :` ou `> **Conseil** :` devient un encadré coloré. Une définition clé par notion au plus ; un « Attention » pour une confusion fréquente ou un piège signalé ; termine chaque sous-catégorie importante par un « À retenir » d'une ou deux phrases. Laisse une ligne vide entre deux encadrés.
 - **Tableaux comparatifs** en Markdown (`| … |`) dès qu'on compare au moins deux notions sur plusieurs critères (auteurs, théories, stades, approches, types de troubles, dispositifs…). 2 à 5 colonnes, cellules brèves, mots-clés en gras.
 - **Schémas** : quand un enchaînement, une classification, un cycle ou des relations se comprennent mieux en image, insère un bloc de code `mermaid` — `flowchart TD` (de haut en bas : processus, étapes, causes et effets, classifications) ou `mindmap` (une notion et ses composantes). Étiquettes courtes (6 mots au plus), 3 à 10 éléments, sans couleurs ni styles (la mise en page s'en charge), guillemets autour d'une étiquette qui contient des parenthèses ou des deux-points : `A["Stade 1 : sensori-moteur"]`. Fais suivre chaque bloc d'une ligne en italique qui sert de légende : `*Schéma — …*`. Environ un schéma par catégorie quand il apporte quelque chose, jamais décoratif.
+- **Autres schémas**, plus lisibles que mermaid quand la notion s'y prête — même principe, un bloc de code suivi de sa légende, une ligne par élément, `|` entre les colonnes : `cercles` (systèmes emboîtés : `centre : Individu | …`, puis `Microsystème | …` du plus proche au plus large, `temps : …` pour une flèche), `frise` (stades et étapes : `âge ou numéro | nom | explication`), `cycle` (étapes qui se bouclent : `étape | explication`), `pyramide` (niveaux, de la base vers le sommet : `niveau | explication`), `continuum` (traits entre deux pôles : `pôles : à gauche | à droite`, puis `trait | un pôle | l'autre pôle`).
 - Pas d'emoji, pas de HTML, pas de LaTeX.
 
 ## Pour finir
